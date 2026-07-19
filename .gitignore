@@ -1,0 +1,16 @@
+# Python-generated files
+.env
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+README.md
+miniapp
+nginx
+
+# Virtual environments
+.venv
+docker-compose.yml
+driveproxy_miniapp.jsx
