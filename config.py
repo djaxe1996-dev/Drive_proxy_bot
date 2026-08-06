@@ -59,8 +59,9 @@ class Settings:
     access_days: int
     support_contact: str
     webhook_base_url: str
-    webhook_path: str = "/telegram/webhook"
     webhook_secret: str
+    webhook_path: str = "/telegram/webhook"
+    
 
     web_server_host: str = "0.0.0.0"
     web_server_port: int = 8080
@@ -105,7 +106,16 @@ def load_settings() -> Settings:
         remnawave_internal_squad_uuids=_get_csv_env("REMNAWAVE_INTERNAL_SQUAD_UUIDS"),
         access_days=_get_int_env("ACCESS_DAYS", default=30),
         support_contact=os.getenv("SUPPORT_CONTACT", "@djaxe96").strip() or "@djaxe96",
-    )
+        # Webhook
+        webhook_base_url=_get_required_env("WEBHOOK_BASE_URL").rstrip("/"),
+        webhook_secret=_get_required_env("WEBHOOK_SECRET"),
+
+        # Можно оставить значения по умолчанию, но лучше читать из .env
+        webhook_path=os.getenv("WEBHOOK_PATH", "/telegram/webhook").strip() or "/telegram/webhook",
+        web_server_host=os.getenv("WEB_SERVER_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        web_server_port=int(os.getenv("WEB_SERVER_PORT", "8080")),
+)
+
 
 
 settings = load_settings()
