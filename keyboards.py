@@ -44,7 +44,7 @@ def apps_kb() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="Скачать с App Store",
-                    url="https://apps.apple.com/us/app/happ-proxy-utility/id6504287215",
+                    url="https://apps.apple.com/ru/app/incy/id6756943388",
                 )
             ],
             [
@@ -103,29 +103,36 @@ def back_to_help_kb() -> InlineKeyboardMarkup:
         ]
     )
 
-def subscription_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+def subscription_kb(can_extend: bool = False) -> InlineKeyboardMarkup:
+    keyboard = [
+        [
+            InlineKeyboardButton(
+                text="📱 Мои устройства",
+                callback_data="subscription:devices",
+            )
+        ]
+    ]
+
+    if can_extend:
+        keyboard.append(
             [
                 InlineKeyboardButton(
-                    text="📱 Мои устройства",
-                    callback_data="subscription:devices"
+                    text="🔄 Продлить подписку",
+                    callback_data="subscription:extend",
                 )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="⬆️ Продлить подписку",
-                    callback_data="subscription:extend"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="⬅️ Назад",
-                    callback_data="menu:main"
-                )
-            ],
+            ]
+        )
+
+    keyboard.append(
+        [
+            InlineKeyboardButton(
+                text="⬅️ Назад",
+                callback_data="menu:main",
+            )
         ]
     )
+
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 def devices_kb(device_limit: int = 1) -> InlineKeyboardMarkup:
     rows = []

@@ -7,6 +7,7 @@ from aiogram import F, Router
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from subscription import can_extend_subscription
 
 import keyboards as kb
 from config import settings
@@ -130,18 +131,26 @@ async def show_profile(target: Message | CallbackQuery) -> None:
 
     if not user:
         if isinstance(target, CallbackQuery):
-            await target.answer()
+            try:
+                await target.answer()
+            except Exception:
+                pass
         return
 
     text = build_profile_text(user)
 
     if isinstance(target, CallbackQuery):
+        # Сразу отвечаем на callback, чтобы он не протух
+        try:
+            await target.answer()
+        except Exception:
+            pass
+
         await target.message.edit_text(
             text,
             parse_mode="HTML",
             reply_markup=kb.profile_kb(),
         )
-        await target.answer()
     else:
         await target.answer(
             text,

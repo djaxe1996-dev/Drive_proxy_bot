@@ -58,6 +58,12 @@ class Settings:
     remnawave_internal_squad_uuids: list[str]
     access_days: int
     support_contact: str
+    webhook_base_url: str
+    webhook_path: str = "/telegram/webhook"
+    webhook_secret: str
+
+    web_server_host: str = "0.0.0.0"
+    web_server_port: int = 8080
 
 
 def load_settings() -> Settings:
