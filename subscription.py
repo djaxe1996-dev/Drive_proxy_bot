@@ -5,6 +5,14 @@ def can_extend_subscription(expire) -> tuple[bool, str]:
     if not expire:
         return False, "Подписка отсутствует."
 
+    if isinstance(expire, str):
+        try:
+            expire = datetime.fromisoformat(
+                expire.replace("Z", "+00:00")
+            )
+        except ValueError:
+            return False, "Некорректная дата окончания подписки."
+
     if expire.tzinfo is None:
         expire = expire.replace(tzinfo=timezone.utc)
 
@@ -18,9 +26,9 @@ def can_extend_subscription(expire) -> tuple[bool, str]:
 
         return (
             False,
-            "Продление станет доступно через некоторое время.\n\n"
+            "Продление станет доступно позже.\n\n"
             f"До окончания осталось:\n"
-            f"{days} д. {hours} ч. {minutes} мин."
+            f"{days} д. {hours} ч. {minutes} мин.",
         )
 
     return True, ""

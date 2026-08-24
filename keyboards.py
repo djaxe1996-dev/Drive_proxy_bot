@@ -67,6 +67,25 @@ def happ_import_kb(sub_url: str) -> InlineKeyboardMarkup:
     )
 
 
+def subscription_reminder_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔄 Продлить подписку",
+                    callback_data="subscription:extend",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📋 Открыть подписку",
+                    callback_data="menu:subscription",
+                )
+            ],
+        ]
+    )
+
+
 def help_kb(support_contact: str) -> InlineKeyboardMarkup:
     support_url = support_contact
     if support_contact.startswith("@"):

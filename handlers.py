@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from aiogram import F, Router
@@ -16,6 +16,7 @@ from db import (
     add_user,
     can_get_subscription,
     check_subscription,
+    extend_subscription,
     get_user,
     set_email,
 )
@@ -53,6 +54,14 @@ def build_subscription_url(path: str) -> str:
 def format_expire(expire) -> tuple[str, str, int]:
     if not expire:
         return "-", "-", 0
+
+    if isinstance(expire, str):
+        try:
+            expire = datetime.fromisoformat(
+                expire.replace("Z", "+00:00")
+            )
+        except ValueError:
+            return "-", "-", 0
 
     if expire.tzinfo is None:
         expire = expire.replace(tzinfo=timezone.utc)
@@ -167,6 +176,22 @@ async def show_help_menu(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
+@router.callback_query(F.data == "devices:add")
+async def add_device_callback(callback: CallbackQuery) -> None:
+    await callback.answer(
+        "Устройство добавляется автоматически после импорта подписки в Happ.",
+        show_alert=True,
+    )
+
+
+@router.callback_query(F.data == "devices:remove")
+async def remove_device_callback(callback: CallbackQuery) -> None:
+    await callback.answer(
+        "Удаление устройств доступно в Mini App в разделе подписки.",
+        show_alert=True,
+    )
+
+
 async def show_info_menu(callback: CallbackQuery) -> None:
     await callback.message.edit_text(
         "📖 Инструкция\n\n"
@@ -183,6 +208,11 @@ async def show_info_menu(callback: CallbackQuery) -> None:
 async def save_email(message: Message, state: FSMContext) -> None:
     email = (message.text or "").strip().lower()
 
+    if not is_valid_email(email):
+        await message.answer(
+            "⚠️ Введите корректный email, например name@example.com"
+        )
+        return
 
     ok, text = await asyncio.to_thread(set_email, message.from_user.id, email)
 
@@ -234,10 +264,42 @@ async def subscription_menu(callback: CallbackQuery) -> None:
     status = user.get("status")
     expire = user.get("expire")
     link = user.get("link")
+    device_count = 0
+    device_limit = 1
+
+    if user.get("client_id"):
+        try:
+            remnawave_user = await asyncio.to_thread(
+                api.get_user_stats,
+                user["client_id"],
+            )
+
+            remnawave_status = str(
+                remnawave_user.get("status") or ""
+            ).upper()
+
+            if remnawave_status:
+                status = (
+                    "active"
+                    if remnawave_status == "ACTIVE"
+                    else "inactive"
+                )
+
+            expire = remnawave_user.get("expire_at") or expire
+            link = remnawave_user.get("subscription_url") or link
+            device_count = int(remnawave_user.get("device_count") or 0)
+            device_limit = int(remnawave_user.get("device_limit") or 1)
+
+        except RemnawaveError:
+            logger.warning(
+                "Failed to load Remnawave stats for subscription menu user_id=%s",
+                callback.from_user.id,
+            )
 
     status_text = "🟢 Активна" if status == "active" else "🔴 Не активна"
 
     expire_text, time_left, _ = format_expire(expire)
+    can_extend, _ = can_extend_subscription(expire)
 
     subscription_url = (
         build_subscription_url(link)
@@ -253,7 +315,7 @@ async def subscription_menu(callback: CallbackQuery) -> None:
         "🌐 <b>Локация:</b>\n"
         "• Германия 🇩🇪\n"
         "• Финляндия 🇫🇮\n\n"
-        "📱 <b>Лимит устройств:</b> 1/1\n"
+        f"📱 <b>Лимит устройств:</b> {device_count}/{device_limit}\n"
         "📊 <b>Трафик:</b> Без ограничений\n\n"
         "🔗 <b>Ссылка подписки:</b>\n"
         f"<code>{subscription_url}</code>\n\n"
@@ -264,10 +326,89 @@ async def subscription_menu(callback: CallbackQuery) -> None:
     await callback.message.edit_text(
         text,
         parse_mode="HTML",
-        reply_markup=kb.subscription_kb(),
+        reply_markup=kb.subscription_kb(can_extend=can_extend),
     )
 
     await callback.answer()
+
+
+@router.callback_query(F.data == "subscription:extend")
+async def extend_subscription_callback(callback: CallbackQuery) -> None:
+    user_id = callback.from_user.id
+    user = await load_user(user_id)
+
+    if not user:
+        await callback.answer("Пользователь не найден. Нажмите /start", show_alert=True)
+        return
+
+    allowed, reason = can_extend_subscription(user.get("expire"))
+
+    if not allowed:
+        await callback.answer(reason, show_alert=True)
+        return
+
+    await callback.answer()
+    status_msg = await callback.message.answer(
+        "⏳ Продлеваем подписку, это может занять несколько секунд..."
+    )
+
+    now = datetime.now(timezone.utc)
+    expire = user.get("expire")
+
+    if expire and expire.tzinfo is None:
+        expire = expire.replace(tzinfo=timezone.utc)
+
+    base_expire = expire if expire and expire > now else now
+    new_expire = base_expire + timedelta(days=settings.access_days)
+
+    try:
+        access = await asyncio.to_thread(
+            api.provision_access,
+            telegram_id=user_id,
+            days=settings.access_days,
+            existing_user_uuid=user.get("client_id"),
+            existing_subscription_url=user.get("link"),
+            expire_at=new_expire,
+        )
+    except RemnawaveError:
+        logger.exception("Remnawave renewal failed for user_id=%s", user_id)
+
+        await status_msg.edit_text(
+            "⚠️ Не удалось продлить подписку. Попробуйте позже или напишите в поддержку."
+        )
+        return
+
+    subscription_path = normalize_subscription_link(access["subscription_url"])
+    subscription_url = build_subscription_url(subscription_path)
+
+    try:
+        await asyncio.to_thread(
+            extend_subscription,
+            user_id=user_id,
+            days=settings.access_days,
+            client_id=access.get("user_uuid") or user.get("client_id"),
+            link=subscription_path,
+            expire_at=access.get("expire_at") or new_expire,
+        )
+    except Exception:
+        logger.exception("Subscription renewal save failed for user_id=%s", user_id)
+
+        await status_msg.edit_text(
+            "⚠️ Подписка продлена, но не удалось сохранить новый срок в боте. "
+            "Напишите в поддержку."
+        )
+        return
+
+    expire_text, _, _ = format_expire(access.get("expire_at") or new_expire)
+
+    await status_msg.edit_text(
+        "✅ <b>Подписка продлена.</b>\n\n"
+        f"📅 Действует до: {expire_text}\n\n"
+        "🔗 <b>Ссылка подписки:</b>\n"
+        f"<code>{subscription_url}</code>",
+        parse_mode="HTML",
+        reply_markup=kb.happ_import_kb(subscription_url),
+    )
 
 
 @router.callback_query(F.data == "menu:help")
@@ -342,6 +483,10 @@ async def get_access_callback(callback: CallbackQuery, state: FSMContext) -> Non
         await callback.answer()
         return
 
+    await callback.answer()
+    status_msg = await callback.message.answer(
+        "⏳ Выдаем доступ, это может занять несколько секунд..."
+    )
 
     try:
         access = await asyncio.to_thread(
@@ -352,27 +497,35 @@ async def get_access_callback(callback: CallbackQuery, state: FSMContext) -> Non
             existing_subscription_url=user.get("link"),
         )
     except RemnawaveError:
-        await status_msg.delete()
         logger.exception("Remnawave provisioning failed for user_id=%s", user_id)
 
-        await callback.answer()
+        await status_msg.edit_text(
+            "⚠️ Не удалось выдать подписку. Попробуйте позже или напишите в поддержку."
+        )
         return
 
     subscription_path = normalize_subscription_link(access["subscription_url"])
     subscription_url = build_subscription_url(subscription_path)
 
-    await asyncio.to_thread(
-        activate_user,
-        user_id=user_id,
-        client_id=access["user_uuid"],
-        link=subscription_path,
-        days=settings.access_days,
-        expire_at=access.get("expire_at"),
-    )
+    try:
+        await asyncio.to_thread(
+            activate_user,
+            user_id=user_id,
+            client_id=access["user_uuid"],
+            link=subscription_path,
+            days=settings.access_days,
+            expire_at=access.get("expire_at"),
+        )
+    except Exception:
+        logger.exception("Subscription activation failed for user_id=%s", user_id)
 
-    await status_msg.delete()
+        await status_msg.edit_text(
+            "⚠️ Подписка создана, но не удалось сохранить ее в боте. "
+            "Напишите в поддержку."
+        )
+        return
 
-    await callback.message.answer(
+    await status_msg.edit_text(
         "✅ <b>Доступ выдан.</b>\n\n"
         f"⏳ Срок: {settings.access_days} дней\n\n"
         "🔗 <b>Ваша ссылка подписки:</b>\n"
@@ -380,8 +533,6 @@ async def get_access_callback(callback: CallbackQuery, state: FSMContext) -> Non
         parse_mode="HTML",
         reply_markup=kb.happ_import_kb(subscription_url),
     )
-
-    await callback.answer()
 
 
 @router.callback_query(F.data == "help:subscription")
@@ -435,13 +586,57 @@ async def devices_menu(callback: CallbackQuery) -> None:
         await callback.answer()
         return
 
-    device_limit = user.get("device_limit") or 1
+    device_count = 0
+    device_limit = 1
+    devices_text = "• Пока нет данных"
+
+    if user.get("client_id"):
+        try:
+            remnawave_user = await asyncio.to_thread(
+                api.get_user_stats,
+                user["client_id"],
+            )
+            device_count = int(remnawave_user.get("device_count") or 0)
+            device_limit = int(remnawave_user.get("device_limit") or 1)
+            remnawave_user_id = remnawave_user.get("id")
+
+            if remnawave_user_id:
+                raw_devices = await asyncio.to_thread(
+                    api.get_user_devices,
+                    remnawave_user_id,
+                )
+
+                device_rows = []
+
+                for index, device in enumerate(raw_devices[:10], start=1):
+                    if not isinstance(device, dict):
+                        continue
+
+                    platform = (
+                        device.get("platform")
+                        or device.get("devicePlatform")
+                        or "Неизвестное устройство"
+                    )
+                    model = device.get("deviceModel") or device.get("model") or ""
+                    hwid = device.get("hwid") or device.get("deviceHwid") or "-"
+                    label = f"{platform} {model}".strip()
+                    device_rows.append(f"{index}. {label} — <code>{hwid}</code>")
+
+                if device_rows:
+                    devices_text = "\n".join(device_rows)
+
+        except RemnawaveError:
+            logger.warning(
+                "Failed to load Remnawave devices for user_id=%s",
+                callback.from_user.id,
+            )
+            devices_text = "• Не удалось получить устройства из Remnawave"
 
     text = (
         "📱 <b>Мои устройства</b>\n\n"
-        f"🔢 <b>Лимит устройств:</b> {device_limit}/2\n\n"
+        f"🔢 <b>Лимит устройств:</b> {device_count}/{device_limit}\n\n"
         "📲 <b>Подключенные устройства:</b>\n"
-        "• Пока нет данных\n\n"
+        f"{devices_text}\n\n"
         "Устройства привязываются автоматически после добавления подписки в Happ."
     )
 
